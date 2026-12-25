@@ -35,6 +35,7 @@ class ExporterService : AccessibilityService() {
         private const val BACK_DELAY = 900L
         private val BUSINESS_NAME_IDS = listOf("contact_title", "business_title", "contact_name", "profile_name")
         private val MEMBER_SKIP_LABELS = setOf("admin", "group admin", "you")
+        private val SEE_ALL_ROW = Regex("(?i)(see|view) all(\\s*\\(?\\d*\\s*more\\)?)?")
     }
 
     private enum class Mode { IDLE, SCANNING, NAMING }
@@ -56,6 +57,7 @@ class ExporterService : AccessibilityService() {
     private var namesArmed = false
     private var groupScan = false
     private val groupTried = mutableSetOf<String>() // member rows already opened in this group scan
+    private var seeAllClicks = 0 // "See all" taps in this group scan, capped so a stuck row can't loop
 
     private var overlay: LinearLayout? = null
     private var params: WindowManager.LayoutParams? = null
@@ -98,8 +100,8 @@ class ExporterService : AccessibilityService() {
         staleRounds = 0
         lastSnapshot = emptyList()
         groupTried.clear()
+        seeAllClicks = 0
         refresh(if (group) "Scanning group members… keep the member list open" else "Scanning… keep WhatsApp on the Chats tab")
-        if (group) clickViewAll()
         handler.post(::scanStep)
     }
 
@@ -109,6 +111,13 @@ class ExporterService : AccessibilityService() {
         if (root == null || root.packageName?.toString() !in WA_PACKAGES) {
             stopAll("Stopped: WhatsApp was not in front"); return
         }
+        // Group info collapses long member lists behind "See all": expand it, let it draw, then read again.
+        if (groupScan && seeAllClicks < 3 && expandMemberList(root)) {
+            seeAllClicks++
+            handler.postDelayed(::scanStep, SCROLL_DELAY)
+            return
+        }
+
         val list = if (groupScan) findScrollable(root) else findChatList(root)
         if (list == null) {
             stopAll(if (groupScan) "Couldn't find a scrollable list. Open Group info and try again." else "Couldn't find the chat list. Open the Chats tab and try again.")
@@ -263,10 +272,16 @@ class ExporterService : AccessibilityService() {
     }
 
     /** Group info collapses long member lists behind a "View all (N more)" row; expand it if present. */
-    private fun clickViewAll() {
-        val root = rootInActiveWindow ?: return
-        val node = root.findAccessibilityNodeInfosByText("View all").firstOrNull() ?: return
-        clickableAncestor(node)?.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+    private fun expandMemberList(root: AccessibilityNodeInfo): Boolean {
+        for (text in listOf("See all", "View all")) {
+            for (node in root.findAccessibilityNodeInfosByText(text)) {
+                // Only the expander row ("See all" / "View all (N more)"), not "View all media" and the like.
+                if (!SEE_ALL_ROW.matches(PhoneUtil.clean(node.text))) continue
+                val clickable = clickableAncestor(node) ?: continue
+                if (clickable.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
+            }
+        }
+        return false
     }
 
     private fun findChatList(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {

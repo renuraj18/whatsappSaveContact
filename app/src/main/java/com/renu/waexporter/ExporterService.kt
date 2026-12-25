@@ -89,6 +89,7 @@ class ExporterService : AccessibilityService() {
     // ---------------------------------------------------------------- scanning the chat list
 
     private fun startScan(group: Boolean = false) {
+        namesArmed = false // a scan can change the list, so "Get names" must be confirmed again
         store.sourcePackage = waPkg
         groupScan = group
         mode = Mode.SCANNING
@@ -184,8 +185,8 @@ class ExporterService : AccessibilityService() {
     // ---------------------------------------------------------------- getting names
 
     private fun startNaming() {
-        val pending = store.all().filter { it.value.isBlank() }.keys
-        if (pending.isEmpty()) { refresh("Every number already has a name."); return }
+        val pending = store.pendingNumbers()
+        if (pending.isEmpty()) { refresh("Nothing left to try. Numbers without a WhatsApp name get the fallback name in the CSV."); return }
         if (!namesArmed) {
             namesArmed = true
             refresh("Get names opens each of ${pending.size} chats one by one — their unread messages will be marked as read. Tap Get names again to start.")
@@ -234,7 +235,10 @@ class ExporterService : AccessibilityService() {
 
     private fun finishOne(name: String?, backs: Int) {
         val number = current
-        if (number != null && !name.isNullOrBlank()) { store.setName(number, name); found++ }
+        if (number != null) {
+            store.markTried(number)
+            if (!name.isNullOrBlank()) { store.setName(number, name); found++ }
+        }
         done++
         refresh("Getting names… $done/$total (found $found)")
         goBack(backs) { handler.postDelayed(::openNextChat, BACK_DELAY) }
@@ -349,7 +353,8 @@ class ExporterService : AccessibilityService() {
     }
 
     private fun hideOverlay() {
-        overlay?.let { (getSystemService(WINDOW_SERVICE) as WindowManager).removeView(it) }
+        // The system may already have removed the overlay window; removeView would then throw.
+        overlay?.let { v -> runCatching { (getSystemService(WINDOW_SERVICE) as WindowManager).removeView(v) } }
         overlay = null; status = null; scanBtn = null; nameBtn = null; groupBtn = null
         namesArmed = false
     }

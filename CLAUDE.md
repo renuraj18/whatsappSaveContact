@@ -20,7 +20,7 @@ All code is in `app/src/main/java/com/renu/waexporter/`:
   - **Scan**: `scanStep` reads chat-list rows, saves rows whose title parses as a phone number, scrolls forward, and stops after 3 consecutive identical snapshots (`staleRounds`).
   - **Naming**: for each pending number, `openNextChat` fires an `api.whatsapp.com/send?phone=` intent → `readChatScreen` looks for a `~ Name` text → otherwise taps the header to open contact info (`readInfoScreen`) → `finishOne(name, backs)` presses Back the right number of times (0/1/2, depending on how deep it navigated) before the next number. The back count must match the screens actually opened, or navigation drifts.
   - Opening chats marks messages as read, hence the two-tap `namesArmed` confirmation; preserve it.
-- `ContactStore.kt` — persists `number -> name` (blank = name still pending) in SharedPreferences as tab/newline-delimited text, insertion-ordered. "Pending" means blank name.
+- `ContactStore.kt` — persists `number -> name` (blank = name still pending) in SharedPreferences as tab/newline-delimited text, insertion-ordered. "Pending" means blank name and not yet tried: `markTried` records every number "Get names" has opened (found or not), so reruns skip them instead of reopening the same chats forever.
 - `PhoneUtil.kt` — `normalize` (is this title a phone number?), `pushName` (is this text a `~ Name`?), `clean` (strips WhatsApp's invisible bidi/NBSP characters). Both scan and naming depend on these.
 - `CsvExport.kt` — builds the Google Contacts import CSV; blank names get `"<fallback prefix> <number>"`, all rows get the user's label plus `* myContacts`.
 - `MainActivity.kt` — plain `Activity` (no layouts framework/Compose): enables the service, shows counts, sets fallback name/label, exports CSV.

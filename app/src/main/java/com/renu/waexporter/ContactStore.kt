@@ -17,7 +17,7 @@ class ContactStore(context: Context) {
 
     private fun save(map: Map<String, String>) {
         val text = map.entries.joinToString("\n") { (n, name) ->
-            n + "\t" + name.replace('\t', ' ').replace('\n', ' ')
+            n + "\t" + name.replace('\t', ' ').replace('\n', ' ').replace('\r', ' ')
         }
         prefs.edit().putString(KEY, text).apply()
     }
@@ -47,9 +47,27 @@ class ContactStore(context: Context) {
         get() = prefs.getString(PKG_KEY, null)
         set(v) = prefs.edit().putString(PKG_KEY, v).apply()
 
-    fun count() = all().size
-    fun pendingNames() = all().count { it.value.isBlank() }
-    fun clear() = prefs.edit().remove(KEY).remove(PKG_KEY).apply()
+    /** Numbers "Get names" has already opened, whether or not a name was found (so runs don't reopen them). */
+    fun markTried(number: String) {
+        val tried = triedNumbers().toMutableSet()
+        if (tried.add(number)) prefs.edit().putStringSet(TRIED_KEY, tried).apply()
+    }
 
-    companion object { private const val KEY = "entries"; private const val PKG_KEY = "source_pkg" }
+    fun triedNumbers(): Set<String> = prefs.getStringSet(TRIED_KEY, emptySet()).orEmpty()
+
+    /** Numbers still waiting for a name that "Get names" has not tried yet. */
+    fun pendingNumbers(): List<String> {
+        val tried = triedNumbers()
+        return all().filter { it.value.isBlank() && it.key !in tried }.keys.toList()
+    }
+
+    fun count() = all().size
+    fun pendingNames() = pendingNumbers().size
+    fun clear() = prefs.edit().remove(KEY).remove(PKG_KEY).remove(TRIED_KEY).apply()
+
+    companion object {
+        private const val KEY = "entries"
+        private const val PKG_KEY = "source_pkg"
+        private const val TRIED_KEY = "tried"
+    }
 }

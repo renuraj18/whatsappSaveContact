@@ -34,6 +34,7 @@ class ExporterService : AccessibilityService() {
         private const val INFO_OPEN_DELAY = 1800L
         private const val BACK_DELAY = 900L
         private val BUSINESS_NAME_IDS = listOf("contact_title", "business_title", "contact_name", "profile_name")
+        private val MEMBER_SKIP_LABELS = setOf("admin", "group admin", "you")
     }
 
     private enum class Mode { IDLE, SCANNING, NAMING }
@@ -54,6 +55,7 @@ class ExporterService : AccessibilityService() {
     private var found = 0
     private var namesArmed = false
     private var groupScan = false
+    private val groupTried = mutableSetOf<String>() // member rows already opened in this group scan
 
     private var overlay: LinearLayout? = null
     private var params: WindowManager.LayoutParams? = null
@@ -95,6 +97,7 @@ class ExporterService : AccessibilityService() {
         mode = Mode.SCANNING
         staleRounds = 0
         lastSnapshot = emptyList()
+        groupTried.clear()
         refresh(if (group) "Scanning group members… keep the member list open" else "Scanning… keep WhatsApp on the Chats tab")
         if (group) clickViewAll()
         handler.post(::scanStep)
@@ -123,12 +126,94 @@ class ExporterService : AccessibilityService() {
             else "Scanning… ${store.count()} numbers (+$added)"
         )
 
+        // Group info: open the next member that shows only a name, and read its number from the profile.
+        if (groupScan) {
+            val member = findMemberRow(list)
+            if (member != null) {
+                groupTried += member.first
+                if (member.second.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                    handler.postDelayed(::readMemberProfile, INFO_OPEN_DELAY)
+                    return
+                }
+            }
+        }
+
         if (staleRounds >= 3) {
             stopAll("Scan done: ${store.count()} numbers. Tap Get names, or export from the app.")
             return
         }
         list.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
         handler.postDelayed(::scanStep, SCROLL_DELAY)
+    }
+
+    // ---------------------------------------------------------------- group members: open each name for its number
+
+    /** A group-info member row that shows only a name (no number yet) and has not been opened in this scan. */
+    private fun findMemberRow(list: AccessibilityNodeInfo): Pair<String, AccessibilityNodeInfo>? {
+        for (i in 0 until list.childCount) {
+            val row = list.getChild(i) ?: continue
+            val texts = mutableListOf<String>()
+            collectAll(row, texts)
+            if (texts.isEmpty()) continue
+            val key = texts.joinToString("|")
+            if (key in groupTried) continue
+            if (texts.any { PhoneUtil.normalize(it) != null }) continue
+            if (texts.any { it.trim().lowercase() in MEMBER_SKIP_LABELS }) continue
+            val target = clickableWithin(row) ?: continue
+            return key to target
+        }
+        return null
+    }
+
+    private fun clickableWithin(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+        if (node.isClickable) return node
+        for (i in 0 until node.childCount) {
+            val found = node.getChild(i)?.let { clickableWithin(it) }
+            if (found != null) return found
+        }
+        return null
+    }
+
+    /** Member profile: the number is shown on it, or behind "View business info" for business accounts. */
+    private fun readMemberProfile() {
+        if (mode != Mode.SCANNING || !groupScan) return
+        val root = rootInActiveWindow
+        if (root == null || root.packageName?.toString() !in WA_PACKAGES) { stopAll("Stopped: WhatsApp was not in front"); return }
+        if (addNumbersOnScreen(root) > 0) { pressBack(1); return }
+        val business = root.findAccessibilityNodeInfosByText("business info").asSequence()
+            .mapNotNull { clickableAncestor(it) }.firstOrNull()
+        if (business != null && business.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+            handler.postDelayed(::readBusinessInfo, INFO_OPEN_DELAY)
+            return
+        }
+        pressBack(1)
+    }
+
+    private fun readBusinessInfo() {
+        if (mode != Mode.SCANNING || !groupScan) return
+        val root = rootInActiveWindow
+        if (root != null && root.packageName?.toString() in WA_PACKAGES) addNumbersOnScreen(root)
+        pressBack(2) // business info -> profile -> group info
+    }
+
+    /** Stores every phone number on screen; returns how many were found. */
+    private fun addNumbersOnScreen(root: AccessibilityNodeInfo): Int {
+        val texts = mutableListOf<String>()
+        collectAll(root, texts)
+        val numbers = texts.mapNotNull { PhoneUtil.normalize(it) }.distinct()
+        if (numbers.isNotEmpty()) {
+            store.addAll(numbers.map { it to null })
+            refresh("Member numbers… ${store.count()} saved")
+        }
+        return numbers.size
+    }
+
+    /** Presses Back the given number of times, then resumes the group scan. */
+    private fun pressBack(times: Int) {
+        if (mode != Mode.SCANNING) return
+        if (times <= 0) { handler.postDelayed(::scanStep, SCROLL_DELAY); return }
+        performGlobalAction(GLOBAL_ACTION_BACK)
+        handler.postDelayed({ pressBack(times - 1) }, BACK_DELAY)
     }
 
     private fun readRows(list: AccessibilityNodeInfo): List<Row> {

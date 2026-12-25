@@ -106,18 +106,22 @@ class ExporterService : AccessibilityService() {
         if (root == null || root.packageName?.toString() !in WA_PACKAGES) {
             stopAll("Stopped: WhatsApp was not in front"); return
         }
-        val list = findChatList(root)
+        val list = if (groupScan) findScrollable(root) else findChatList(root)
         if (list == null) {
-            stopAll(if (groupScan) "Couldn't find the member list. Open Group info and try again." else "Couldn't find the chat list. Open the Chats tab and try again.")
+            stopAll(if (groupScan) "Couldn't find a scrollable list. Open Group info and try again." else "Couldn't find the chat list. Open the Chats tab and try again.")
             return
         }
 
-        val rows = if (groupScan) readGroupRows(list) else readRows(list)
+        // Group info: numbers can sit in any node of the screen, so read the whole screen, not just the scroll container's rows.
+        val rows = if (groupScan) readGroupScreen(root) else readRows(list)
         val added = store.addAll(rows.mapNotNull { r -> r.number?.let { it to r.name } })
         val titles = rows.map { it.title }
         staleRounds = if (titles == lastSnapshot) staleRounds + 1 else 0
         lastSnapshot = titles
-        refresh("Scanning… ${store.count()} numbers (+$added)")
+        refresh(
+            if (groupScan) "Scanning group… ${store.count()} numbers (+$added), ${rows.size} seen on screen"
+            else "Scanning… ${store.count()} numbers (+$added)"
+        )
 
         if (staleRounds >= 3) {
             stopAll("Scan done: ${store.count()} numbers. Tap Get names, or export from the app.")
@@ -143,19 +147,34 @@ class ExporterService : AccessibilityService() {
         return out
     }
 
-    /** Group info rows: an unsaved member shows as a bare number, often with "~ Name" beside it. */
-    private fun readGroupRows(list: AccessibilityNodeInfo): List<Row> {
-        val out = mutableListOf<Row>()
-        for (i in 0 until list.childCount) {
-            val row = list.getChild(i) ?: continue
-            val texts = mutableListOf<String>()
-            collectTexts(row, texts)
-            if (texts.isEmpty()) continue
-            val number = texts.firstNotNullOfOrNull { PhoneUtil.normalize(it) }
-            val name = if (number != null) texts.firstNotNullOfOrNull { PhoneUtil.pushName(it) } else null
-            out += Row(texts.joinToString("|"), number, name)
+    /**
+     * Group info: an unsaved member shows as a bare number. Reads every text and content description on
+     * the screen (the members may not sit in a RecyclerView child we can address), keeping phone numbers.
+     */
+    private fun readGroupScreen(root: AccessibilityNodeInfo): List<Row> {
+        val texts = mutableListOf<String>()
+        collectAll(root, texts)
+        return texts
+            .mapNotNull { t -> PhoneUtil.normalize(t)?.let { Row(t, it, null) } }
+            .distinctBy { it.number }
+    }
+
+    /** Largest scrollable node on screen, whatever its class (group info is not always a RecyclerView). */
+    private fun findScrollable(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+        var best: AccessibilityNodeInfo? = null
+        fun walk(n: AccessibilityNodeInfo) {
+            if (n.isScrollable && n.childCount > (best?.childCount ?: -1)) best = n
+            for (i in 0 until n.childCount) n.getChild(i)?.let(::walk)
         }
-        return out
+        walk(root)
+        return best
+    }
+
+    /** Like collectTexts, but also takes content descriptions, which some WhatsApp rows use for their text. */
+    private fun collectAll(node: AccessibilityNodeInfo, out: MutableList<String>) {
+        node.text?.let { if (it.isNotBlank()) out += it.toString() }
+        node.contentDescription?.let { if (it.isNotBlank()) out += it.toString() }
+        for (i in 0 until node.childCount) node.getChild(i)?.let { collectAll(it, out) }
     }
 
     /** Group info collapses long member lists behind a "View all (N more)" row; expand it if present. */
